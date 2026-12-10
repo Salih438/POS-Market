@@ -128,6 +128,10 @@ public class OdemeEkraniUI extends JDialog {
         try {
             if (txtAlinanNakit.getText().isEmpty()) { lblParaUstu.setText("0.00 TL"); return; }
             double alinan = Double.parseDouble(txtAlinanNakit.getText());
+            if (!Double.isFinite(alinan) || alinan < 0) {
+                lblParaUstu.setText("HATA");
+                return;
+            }
             double paraUstu = alinan - genelToplam;
             if (paraUstu < 0) { lblParaUstu.setText("EKSİK TUTAR!"); lblParaUstu.setForeground(new Color(231, 76, 60)); }
             else { lblParaUstu.setText(String.format("%.2f TL", paraUstu)); lblParaUstu.setForeground(new Color(39, 174, 96)); }
@@ -137,11 +141,37 @@ public class OdemeEkraniUI extends JDialog {
     private void satisiBitir() {
         try {
             double alinan = txtAlinanNakit.getText().isEmpty() ? 0 : Double.parseDouble(txtAlinanNakit.getText());
-            if (alinan < genelToplam) { JOptionPane.showMessageDialog(this, "Eksik ödeme! İşlem tamamlanamaz.", "Hata", JOptionPane.ERROR_MESSAGE); return; }
-            if (dbManager.satisiTamamla(genelToplam, sepet)) {
-                JOptionPane.showMessageDialog(this, "Fiş Başarıyla Kesildi!\n\nPara Üstü: " + String.format("%.2f TL", (alinan - genelToplam)));
-                anaEkran.satisBasariylaTamamlandi(); dispose();
-            } else { JOptionPane.showMessageDialog(this, "Fatura veritabanına kaydedilirken hata oluştu!", "Kritik Hata", JOptionPane.ERROR_MESSAGE); }
+            if (!Double.isFinite(alinan) || alinan < 0) {
+                JOptionPane.showMessageDialog(this, "Lütfen geçerli bir tutar girin.");
+                return;
+            }
+            if (alinan < genelToplam) {
+                JOptionPane.showMessageDialog(this, "Eksik ödeme! İşlem tamamlanamaz.", "Hata", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+
+            DatabaseManager.SatisSonucu sonuc = dbManager.satisiTamamla(genelToplam, sepet);
+            switch (sonuc) {
+                case BASARILI:
+                    JOptionPane.showMessageDialog(this, "Fiş Başarıyla Kesildi!\n\nPara Üstü: "
+                            + String.format("%.2f TL", alinan - genelToplam));
+                    anaEkran.satisBasariylaTamamlandi();
+                    dispose();
+                    break;
+                case YETERSIZ_STOK:
+                    JOptionPane.showMessageDialog(this,
+                            "Sepetteki bir ürünün stoku değişti veya ürün silindi. Satış kaydedilmedi. Sepeti güncel ürün listesinden yeniden oluşturun.",
+                            "Stok değişti", JOptionPane.WARNING_MESSAGE);
+                    anaEkran.urunleriEkranaYukle("");
+                    dispose();
+                    break;
+                case GECERSIZ_SEPET:
+                    JOptionPane.showMessageDialog(this, "Sepette geçersiz miktar veya tutar var.", "Satış kaydedilmedi", JOptionPane.WARNING_MESSAGE);
+                    break;
+                case KAYIT_HATASI:
+                    JOptionPane.showMessageDialog(this, "Satış kaydedilemedi. Veritabanını kontrol edip yeniden deneyin.", "Kayıt hatası", JOptionPane.ERROR_MESSAGE);
+                    break;
+            }
         } catch (Exception e) { JOptionPane.showMessageDialog(this, "Lütfen geçerli bir tutar girin."); }
     }
 }

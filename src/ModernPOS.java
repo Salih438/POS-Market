@@ -1,3 +1,4 @@
+import java.math.BigDecimal;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableModel;
@@ -119,7 +120,9 @@ public class ModernPOS extends JFrame {
     private JPanel sagPanelOlustur() {
         JPanel panel = new JPanel(new BorderLayout(10, 15)); panel.setOpaque(false); panel.setPreferredSize(new Dimension(450, 0));
 
-        sepetModel = new DefaultTableModel(new String[]{"ID", "Ürün", "Birim", "Miktar", "Ara Toplam"}, 0);
+        sepetModel = new DefaultTableModel(new String[]{"ID", "Ürün", "Birim", "Miktar", "Ara Toplam"}, 0) {
+            @Override public boolean isCellEditable(int row, int column) { return false; }
+        };
         sepetTablosu = new JTable(sepetModel); sepetTablosu.setRowHeight(30);
 
         JPanel islemPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 5));
@@ -144,7 +147,20 @@ public class ModernPOS extends JFrame {
     }
 
     // YENİ: Listenin yüklenmesi ve Sepet hesaplamaları double (ondalıklı) tipe uygun hale getirildi.
-    public void urunleriEkranaYukle(String aranan) { urunModel.setRowCount(0); for (Object[] urun : dbManager.urunleriGetir(aranan)) urunModel.addRow(urun); }
+    public void urunleriEkranaYukle(String aranan) {
+        urunModel.setRowCount(0);
+        for (Object[] urun : dbManager.urunleriGetir(aranan)) {
+            double kayitliStok = (double) urun[5];
+            BigDecimal stok = Double.isFinite(kayitliStok) ? BigDecimal.valueOf(kayitliStok) : BigDecimal.ZERO;
+            for (int i = 0; sepetModel != null && i < sepetModel.getRowCount(); i++) {
+                if (urun[0].equals(sepetModel.getValueAt(i, 0))) {
+                    stok = stok.subtract(BigDecimal.valueOf((double) sepetModel.getValueAt(i, 3)));
+                }
+            }
+            urun[5] = stok.max(BigDecimal.ZERO).doubleValue();
+            urunModel.addRow(urun);
+        }
+    }
 
     private void sepeteEkle() {
         int secilen = urunTablosu.getSelectedRow();
@@ -157,11 +173,15 @@ public class ModernPOS extends JFrame {
             // YENİ: Miktar artık Double parse ediliyor (Örn: 1.5)
             double miktar = Double.parseDouble(miktarKutusu.getText().replace(",", "."));
 
-            if (miktar <= 0 || miktar > stok) { JOptionPane.showMessageDialog(this, "Yetersiz stok veya hatalı miktar!"); return; }
+            if (!Double.isFinite(miktar) || miktar <= 0 || miktar > stok) { JOptionPane.showMessageDialog(this, "Yetersiz stok veya hatalı miktar!"); return; }
 
             double araToplam = fiyat * miktar;
+            if (!Double.isFinite(genelToplam + araToplam) || araToplam < 0) {
+                JOptionPane.showMessageDialog(this, "Geçerli bir satış tutarı oluşmadı.");
+                return;
+            }
             sepetModel.addRow(new Object[]{id, ad, birim, miktar, araToplam});
-            urunTablosu.setValueAt(stok - miktar, secilen, 5);
+            urunTablosu.setValueAt(BigDecimal.valueOf(stok).subtract(BigDecimal.valueOf(miktar)).doubleValue(), secilen, 5);
             genelToplam += araToplam;
             lblGenelToplam.setText(String.format("TOPLAM: %.2f TL", genelToplam));
             miktarKutusu.setText("1");

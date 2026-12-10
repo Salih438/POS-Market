@@ -1,3 +1,4 @@
+import java.math.BigDecimal;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
@@ -99,35 +100,86 @@ public class DatabaseManager {
         } catch (Exception e) { return false; }
     }
 
-    public boolean satisiTamamla(double genelToplam, List<Object[]> sepetUrunleri) {
+    public enum SatisSonucu {
+        BASARILI, YETERSIZ_STOK, GECERSIZ_SEPET, KAYIT_HATASI
+    }
+
+    public SatisSonucu satisiTamamla(double genelToplam, List<Object[]> sepetUrunleri) {
+        if (sepetUrunleri == null || sepetUrunleri.isEmpty()
+                || !Double.isFinite(genelToplam) || genelToplam < 0) {
+            return SatisSonucu.GECERSIZ_SEPET;
+        }
+
         String sqlInvoice = "INSERT INTO invoices (total_amount) VALUES (?)";
         String sqlItem = "INSERT INTO invoice_items (invoice_id, product_name, quantity, price, subtotal) VALUES (?, ?, ?, ?, ?)";
-        String sqlStock = "UPDATE products SET stock = stock - ? WHERE id = ?";
+        String sqlStock = "SELECT stock FROM products WHERE id = ?";
+        String sqlUpdate = "UPDATE products SET stock = ? WHERE id = ?";
 
-        try (Connection con = DriverManager.getConnection(DB_URL)) {
+        try (Connection con = DriverManager.getConnection(DB_URL);
+             PreparedStatement psInv = con.prepareStatement(sqlInvoice, Statement.RETURN_GENERATED_KEYS);
+             PreparedStatement psItem = con.prepareStatement(sqlItem);
+             PreparedStatement psStock = con.prepareStatement(sqlStock);
+             PreparedStatement psUpdate = con.prepareStatement(sqlUpdate)) {
             con.setAutoCommit(false);
-            try (PreparedStatement psInv = con.prepareStatement(sqlInvoice, Statement.RETURN_GENERATED_KEYS)) {
-                psInv.setDouble(1, genelToplam); psInv.executeUpdate();
-                ResultSet rs = psInv.getGeneratedKeys(); int invoiceId = rs.getInt(1);
-
-                try (PreparedStatement psItem = con.prepareStatement(sqlItem);
-                     PreparedStatement psStock = con.prepareStatement(sqlStock)) {
-                    for (Object[] urun : sepetUrunleri) {
-                        int id = (int) urun[0]; String ad = (String) urun[1];
-                        double miktar = (double) urun[3]; double araToplam = (double) urun[4];
-                        double birimFiyat = araToplam / miktar;
-
-                        psItem.setInt(1, invoiceId); psItem.setString(2, ad);
-                        psItem.setDouble(3, miktar); psItem.setDouble(4, birimFiyat); psItem.setDouble(5, araToplam);
-                        psItem.executeUpdate();
-
-                        psStock.setDouble(1, miktar); psStock.setInt(2, id);
-                        psStock.executeUpdate();
+            try {
+                // İlk yazma SQLite'ın yazma kilidini alır. Sonraki stok okuma ve
+                // güncellemeleri boyunca başka bir bağlantı ürünleri değiştiremez.
+                psInv.setDouble(1, genelToplam);
+                psInv.executeUpdate();
+                int invoiceId;
+                try (ResultSet keys = psInv.getGeneratedKeys()) {
+                    if (!keys.next()) {
+                        throw new SQLException("Fatura kimliği alınamadı.");
                     }
+                    invoiceId = keys.getInt(1);
                 }
-                con.commit(); return true;
-            } catch (Exception e) { con.rollback(); return false; }
-        } catch (Exception e) { return false; }
 
+                for (Object[] urun : sepetUrunleri) {
+                    int id = (int) urun[0];
+                    double miktar = (double) urun[3];
+                    double araToplam = (double) urun[4];
+                    if (!Double.isFinite(miktar) || miktar <= 0
+                            || !Double.isFinite(araToplam) || araToplam < 0
+                            || !Double.isFinite(araToplam / miktar)) {
+                        con.rollback();
+                        return SatisSonucu.GECERSIZ_SEPET;
+                    }
+
+                    psStock.setInt(1, id);
+                    BigDecimal kalan;
+                    try (ResultSet stok = psStock.executeQuery()) {
+                        if (!stok.next() || stok.getObject(1) == null || !Double.isFinite(stok.getDouble(1))) {
+                            con.rollback();
+                            return SatisSonucu.YETERSIZ_STOK;
+                        }
+                        kalan = BigDecimal.valueOf(stok.getDouble(1)).subtract(BigDecimal.valueOf(miktar));
+                    }
+                    if (kalan.signum() < 0) {
+                        con.rollback();
+                        return SatisSonucu.YETERSIZ_STOK;
+                    }
+                    psUpdate.setDouble(1, kalan.doubleValue());
+                    psUpdate.setInt(2, id);
+                    if (psUpdate.executeUpdate() != 1) {
+                        con.rollback();
+                        return SatisSonucu.YETERSIZ_STOK;
+                    }
+
+                    psItem.setInt(1, invoiceId);
+                    psItem.setString(2, (String) urun[1]);
+                    psItem.setDouble(3, miktar);
+                    psItem.setDouble(4, araToplam / miktar);
+                    psItem.setDouble(5, araToplam);
+                    psItem.executeUpdate();
+                }
+                con.commit();
+                return SatisSonucu.BASARILI;
+            } catch (SQLException | RuntimeException e) {
+                con.rollback();
+                return SatisSonucu.KAYIT_HATASI;
+            }
+        } catch (SQLException e) {
+            return SatisSonucu.KAYIT_HATASI;
+        }
     }
 }
